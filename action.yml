@@ -1,0 +1,121 @@
+name: SecuriTest Scan
+description: Scan your verified website with SecuriTest after a deploy and fail the job when High or Critical issues are open.
+author: SecuriTest
+branding:
+  icon: shield
+  color: green
+
+inputs:
+  target:
+    description: The SecuriTest target to scan, by name, host, base URL or id (see `securitest targets`). It must be verified in the dashboard.
+    required: true
+  token:
+    description: SecuriTest API token (Dashboard > CLI & API tokens). Pass it from a secret, e.g. secrets.SECURITEST_TOKEN. Falls back to the SECURITEST_TOKEN environment variable.
+    required: false
+    default: ''
+  profile:
+    description: "Scan profile: passive_only, cve_only, quick, owasp_top10 or full. quick, owasp_top10 and full are active and need authorize-active."
+    required: false
+    default: passive_only
+  fail-on:
+    description: "Fail the job when open findings at this severity or above remain: critical, high, medium, low or none."
+    required: false
+    default: high
+  authorize-active:
+    description: Consent to active testing for this scan. The target must also be authorized for active scanning in the dashboard.
+    required: false
+    default: 'false'
+  wait:
+    description: Wait for the scan to finish. With false the action starts the scan and returns straight away (no gate).
+    required: false
+    default: 'true'
+  timeout:
+    description: Minutes to wait for the result. The scan keeps running on SecuriTest if the wait times out.
+    required: false
+    default: '60'
+  url:
+    description: SecuriTest address. Leave the default unless you were given another one.
+    required: false
+    default: https://securitest.web.id
+
+outputs:
+  scan-id:
+    description: Id of the scan.
+    value: ${{ steps.scan.outputs.scan_id }}
+  status:
+    description: Final scan status (completed, failed, cancelled) or the status when the action stopped waiting.
+    value: ${{ steps.scan.outputs.status }}
+  risk:
+    description: Highest severity still open (critical, high, medium, low or none).
+    value: ${{ steps.scan.outputs.risk }}
+  gate:
+    description: passed or failed.
+    value: ${{ steps.scan.outputs.gate }}
+  critical:
+    description: Open critical findings.
+    value: ${{ steps.scan.outputs.critical }}
+  high:
+    description: Open high findings.
+    value: ${{ steps.scan.outputs.high }}
+  medium:
+    description: Open medium findings.
+    value: ${{ steps.scan.outputs.medium }}
+  low:
+    description: Open low findings.
+    value: ${{ steps.scan.outputs.low }}
+  dashboard-url:
+    description: Link to the scan in the SecuriTest dashboard.
+    value: ${{ steps.scan.outputs.dashboard_url }}
+  report-url:
+    description: Link to the PDF report (requires signing in).
+    value: ${{ steps.scan.outputs.report_url }}
+
+runs:
+  using: composite
+  steps:
+    - id: scan
+      shell: bash
+      # Inputs reach the script only through environment variables, never by
+      # ${{ }} interpolation into the command, so a target name cannot inject shell.
+      env:
+        ST_TOKEN: ${{ inputs.token }}
+        ST_TARGET: ${{ inputs.target }}
+        ST_PROFILE: ${{ inputs.profile }}
+        ST_FAIL_ON: ${{ inputs.fail-on }}
+        ST_ACTIVE: ${{ inputs.authorize-active }}
+        ST_WAIT: ${{ inputs.wait }}
+        ST_TIMEOUT: ${{ inputs.timeout }}
+        ST_URL: ${{ inputs.url }}
+        ST_CLI: ${{ github.action_path }}/securitest.py
+      run: |
+        if [ -n "$ST_TOKEN" ]; then
+          export SECURITEST_TOKEN="$ST_TOKEN"
+        fi
+        if [ -n "${SECURITEST_TOKEN:-}" ]; then
+          echo "::add-mask::$SECURITEST_TOKEN"
+        fi
+        # First interpreter that really runs and is 3.8+ (skips Python 2 and
+        # the Windows "python3" store alias that only opens a prompt).
+        PY=""
+        for c in python3 python; do
+          if command -v "$c" >/dev/null 2>&1 && "$c" -c 'import sys; sys.exit(sys.version_info < (3, 8))' >/dev/null 2>&1; then
+            PY="$c"
+            break
+          fi
+        done
+        if [ -z "$PY" ]; then
+          echo "::error::SecuriTest needs Python 3.8+ on the runner (GitHub-hosted runners have it; on a self-hosted runner add actions/setup-python first)."
+          exit 2
+        fi
+        args=(scan "$ST_TARGET" --profile "$ST_PROFILE" --fail-on "$ST_FAIL_ON" --timeout "$ST_TIMEOUT")
+        case "$ST_ACTIVE" in true|True|TRUE|1|yes) args+=(--authorize-active) ;; esac
+        case "$ST_WAIT" in false|False|FALSE|0|no) args+=(--no-wait) ;; esac
+        status=0
+        "$PY" "$ST_CLI" --url "$ST_URL" "${args[@]}" || status=$?
+        case "$status" in
+          0) ;;
+          3) echo "::error title=SecuriTest gate failed::Open findings at $ST_FAIL_ON or above. See the job summary for the list." ;;
+          2) echo "::error title=SecuriTest refused the scan::See the message above (token, plan, target or verification)." ;;
+          *) echo "::error title=SecuriTest scan did not complete::See the message above." ;;
+        esac
+        exit "$status"

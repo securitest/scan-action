@@ -1,0 +1,2 @@
+# The action runs bash on every runner: keep LF line endings even on Windows checkouts.
+* text=auto eol=lf

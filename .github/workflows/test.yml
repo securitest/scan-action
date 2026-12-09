@@ -1,0 +1,50 @@
+# Checks for the action itself. They need no SecuriTest account: the live API
+# is only contacted with a deliberately invalid token, which must be refused.
+name: test
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  action:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: CLI compiles and runs
+        shell: bash
+        run: |
+          PY=$(command -v python3 || command -v python)
+          "$PY" -m py_compile securitest.py
+          "$PY" securitest.py --version
+          "$PY" securitest.py scan --help >/dev/null
+
+      - name: Missing token is refused
+        id: no_token
+        continue-on-error: true
+        uses: ./
+        with:
+          target: example.com
+
+      - name: Invalid token is refused by the API
+        id: bad_token
+        continue-on-error: true
+        uses: ./
+        with:
+          token: stk_invalid_token_for_action_selftest
+          target: example.com
+
+      - name: Both must have failed
+        shell: bash
+        run: |
+          test "${{ steps.no_token.outcome }}" = failure
+          test "${{ steps.bad_token.outcome }}" = failure
